@@ -39,6 +39,8 @@ All notable changes to this project are documented in this file. The format is b
 
 - **Traffic filters and host delete match `%` and `_` literally.** The traffic page's host, path and search filters, the `traffic_search` `contains` filter and `DELETE /api/traffic?host=` built their SQL `LIKE` pattern straight from the input, so `_` matched any character and `%` matched any run. Filtering on `user_profile` also listed `/user-profile`, searching for `%2e%2e` also matched `/a2eb2e`, and deleting the host `dev_api` also deleted the traffic of `dev-api.internal` and `devxapi.internal`. The patterns are now escaped, so each filter is a plain substring match as documented.
 
+- **Passive causal MITM signals.** The traffic observer now feeds a bounded, deterministic in-memory analyzer per task: `DIRTY_STATE_MUTATION` detects a rejected/failed request that changed a later read for the same irreversibly hashed session (citing `before_exchange_id`, `mutator_exchange_id`, `after_exchange_id`); `TIMING_ANOMALY` flags clear `duration_ms` outliers after an 8-sample warm-up using sliding median and MAD even when the 200 OK skeleton is unchanged; and `ProxyStack`/`CandidateVhosts` records distinct `Server`/`Via`/`X-Powered-By` banners, 400/403/502 error-page signatures and reflected `Host`/internal authorities per `(task_id, asset)` with strict size and cardinality bounds. Raw cookies and credentials are never stored in analyzer memory or logs, task/session state is isolated, and topology reaches the planner only inside the `dataEnvelope` frame.
+
 ## [0.7.2] - 2026-12-14
 
 ### Security
