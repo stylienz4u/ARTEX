@@ -13,17 +13,28 @@ metadata:
 **Setup Date:** 2026-12-20
 **GPU:** RTX 3090 24GB on Vast.ai ($0.25/hr)
 **Instance ID:** 66925048
-**IP:** 137.175.22.196, SSH Port: 10370
+
+## Cloudflare Tunnel (Permanent Solution)
+
+No SSH tunnel needed! Cloudflare handles reconnection automatically.
+
+| Setting | Value |
+|---------|-------|
+| **URL** | `https://ollama.tokgetter.com` |
+| **Tunnel ID** | `f890f0b5-0c9c-4d77-bde8-999b56404117` |
+| **Tunnel Name** | `artex-ollama-gpu` |
+| **Domain** | tokgetter.com |
+| **Auto-reconnects** | Yes (Cloudflare managed) |
 
 ## Working Configuration
 
 ```bash
-# .env settings for ARTEX
+# .env settings for ARTEX (Cloudflare Tunnel)
 OPENAI_API_KEY=ollama
 ARTEX_LLM_PROVIDER=openai
 ARTEX_LLM_MODEL=glm-4.7-flash:q4_K_M
-ARTEX_LLM_BASE_URL=http://host.docker.internal:11434/v1
-ARTEX_LLM_PRIVATE_ENDPOINTS=host.docker.internal:11434
+ARTEX_LLM_BASE_URL=https://ollama.tokgetter.com/v1
+ARTEX_LLM_PRIVATE_ENDPOINTS=ollama.tokgetter.com:443
 ```
 
 ## Model Compatibility with ARTEX Tool Calling
@@ -57,12 +68,13 @@ Commands:
 - `gpu-llm.sh ssh` - SSH into instance
 - `gpu-llm.sh test` - Test LLM endpoint
 
-## SSH Tunnel (required for ARTEX)
+## SSH Tunnel (Backup - Not needed with Cloudflare)
+
+With Cloudflare Tunnel, SSH tunnel is not needed. For backup only:
 
 ```bash
-ssh -i ~/.ssh/keys/servers/id_ed25519_servers \
-    -L 11434:localhost:11434 -N -f \
-    root@137.175.22.196 -p 10370
+# Use gpu-llm.sh which auto-detects current SSH endpoint
+~/bin/gpu-llm.sh tunnel
 ```
 
 ## Cost Analysis

@@ -1,19 +1,15 @@
 # ARTEX Claude Code Instructions
 
-## Self-Hosted LLM Setup (Vast.ai)
+## Self-Hosted LLM Setup (Vast.ai + Cloudflare Tunnel)
 
 ### Quick Start
 
 ```bash
-# Start GPU and connect
+# Start GPU
 ~/bin/gpu-llm.sh start
 
 # Check status
 ~/bin/gpu-llm.sh status
-
-# Reconnect tunnel (if dropped)
-~/bin/gpu-llm.sh tunnel
-docker compose restart artex
 
 # Stop (storage charges only)
 ~/bin/gpu-llm.sh stop
@@ -22,14 +18,32 @@ docker compose restart artex
 ~/bin/gpu-llm.sh destroy
 ```
 
-### Working Configuration
+### Working Configuration (Cloudflare Tunnel - Permanent)
 
 ```env
 OPENAI_API_KEY=ollama
 ARTEX_LLM_PROVIDER=openai
 ARTEX_LLM_MODEL=glm-4.7-flash:q4_K_M
-ARTEX_LLM_BASE_URL=http://host.docker.internal:11434/v1
-ARTEX_LLM_PRIVATE_ENDPOINTS=host.docker.internal:11434
+ARTEX_LLM_BASE_URL=https://ollama.tokgetter.com/v1
+ARTEX_LLM_PRIVATE_ENDPOINTS=ollama.tokgetter.com:443
+```
+
+### Cloudflare Tunnel Setup
+
+| Setting | Value |
+|---------|-------|
+| **URL** | `https://ollama.tokgetter.com` |
+| **Tunnel ID** | `f890f0b5-0c9c-4d77-bde8-999b56404117` |
+| **Tunnel Name** | `artex-ollama-gpu` |
+| **Domain** | tokgetter.com |
+| **Auto-reconnects** | Yes (Cloudflare managed) |
+
+No SSH tunnel needed! Cloudflare handles reconnection automatically.
+
+After GPU restart, if cloudflared not running:
+```bash
+# SSH to GPU and start tunnel
+cloudflared tunnel run --token <token>
 ```
 
 ### Model Compatibility
@@ -61,16 +75,10 @@ ARTEX_LLM_PRIVATE_ENDPOINTS=host.docker.internal:11434
 
 ### Vast.ai Notes
 
-- SSH endpoints change dynamically (use `gpu-llm.sh` which auto-detects)
 - Instance ID: 66925048
 - GPU: RTX 3090 24GB
 - Cost: ~$0.25/hr running, ~$0.01/hr stopped
-
-### Tunnel Troubleshooting
-
-If scan stops with `connection refused`:
-1. Run `~/bin/gpu-llm.sh tunnel`
-2. Run `docker compose restart artex`
+- SSH endpoints change dynamically (handled by Cloudflare now)
 
 ### Cost Comparison
 
