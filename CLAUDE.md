@@ -55,14 +55,21 @@ cloudflared tunnel run --token <token>
 | qwen2.5-coder:14b | 65 tok/s | Fails | Don't use |
 | qwen2.5-coder:7b | 102 tok/s | Fails | Don't use |
 
-### Critical Settings for Local Models
+### Critical Settings for Local Models (Applied)
 
-| Setting | Required Value | Why |
-|---------|----------------|-----|
-| `traffic_capture` | ON | prove_goal needs captured traffic |
-| `agent_traffic_binding` | ON | Agent binds traffic to findings |
-| `context_window_k` | Set correctly | 0 = 200K default, overflows smaller models |
-| Parallel slots | Workers + 3 | Too few = timeouts |
+| Setting | Value | How to Apply |
+|---------|-------|--------------|
+| `traffic_capture` | true | DB: `settings` table |
+| `agent_traffic_binding` | true | DB: `settings` table |
+| `context_window_k` | 30 | DB: `llm_profiles` table |
+| Parallel slots | 5 | Ollama default |
+
+**Apply via SQL:**
+```sql
+INSERT INTO settings (key, value) VALUES ('traffic_capture', 'true') ON CONFLICT (key) DO UPDATE SET value = 'true';
+INSERT INTO settings (key, value) VALUES ('agent_traffic_binding', 'true') ON CONFLICT (key) DO UPDATE SET value = 'true';
+INSERT INTO llm_profiles (name, format, model, context_window_k, is_default) VALUES ('glm-4.7-flash', 'openai', 'glm-4.7-flash:q4_K_M', 30, true);
+```
 
 ### Speed Requirements
 
