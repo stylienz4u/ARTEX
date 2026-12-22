@@ -41,7 +41,7 @@ Stored in `task_templates` table AND `docs/goal-templates/`:
 | Setting | Value | Why |
 |---------|-------|-----|
 | `web_search_backend` | `brave-free` | Better than DuckDuckGo, uses Google index |
-| `web_search_enabled` | `true` | Live research when finding vulns |
+| `web_search_enabled` | `true` | ⚠️ **global flag only — web search is OFF in practice**, see below |
 | `turbo_mode` | `true` | Auto-approves scope requests |
 | `.edu` blocklist | Disabled | Allow educational targets |
 | `.gov` blocklist | Disabled | Allow government targets |
@@ -351,6 +351,33 @@ UPDATE llm_profile_health SET fails=0, trips=0, open_until=NULL, last_error='' W
 ```
 Then restart, and confirm the worker count took from the boot line:
 `ARTEX backend listening version=dev addr=:8787 data=/app/data workers=2`.
+
+### 🔴 Web search is OFF for the agents that do the work (verified 2026-12-22)
+`settings.web_search_enabled = true` is **not sufficient**. `server/server.go:611-614`: the backend
+and key come from global config but **each agent decides on/off**, via `agents.web_search`. That
+column is `false` for `worker`, `planner` and `goals`, so no agent that investigates a target can
+search. The README claim that ARTEX will "use web search for exploitation research" is therefore
+not true as configured. To actually enable it:
+```sql
+UPDATE agents SET web_search = true WHERE key IN ('worker','planner');
+```
+Check it with `SELECT key, web_search, run_seconds, max_turns FROM agents;` — don't infer it from
+the `settings` row.
+
+### Why workers end `exhausted` with `facts=1 assets=0 findings=0` — it is arithmetic
+`agents.run_seconds = 1200` (20 min) is the per-intent wall-clock budget, applied at
+`server/task_llm.go:870`. Turns available = 1200 ÷ per-call latency:
+
+| Model | Call latency | Turns in 1200 s |
+|---|---|---|
+| DeepSeek-V4.1-Flash (API) | 4.0 s | ~300 |
+| glm-4.7-flash (3090, solo) | 29.0 s | ~41 |
+| qwen3.8:27b (contended) | 125.7 s | **~9** |
+
+Nine turns is not enough for an intent that must probe, read results, adapt and write a finding —
+so it writes one fact and dies. Raising `run_seconds` buys turns at the cost of longer tasks;
+cutting per-call latency buys them for free. `max_turns = 0` means unlimited turns, so time is the
+only binding limit.
 
 ### Worker concurrency — the main latency lever
 `settings.workers` (default **3**, `server/manager.go:403`) sets work-agents per task, read at
