@@ -164,7 +164,7 @@ The live config is the `llm_profiles` row, **not** `.env`: `server.go` prefers a
 ```sql
 -- id=1 is the default profile. max_tokens=0 is a TRAP on small-context models.
 UPDATE llm_profiles SET format='ollama', base_url='http://host.docker.internal:11434',
-  model='qwen3.8:27b', context_window_k=68, max_tokens=4096 WHERE id=1;
+  model='qwen3.8:27b', context_window_k=72, max_tokens=4096 WHERE id=1;
 ```
 
 **`max_tokens=0` makes workers unusable below ~110K context.** `agent/noa_budget.go:31` computes
@@ -276,6 +276,27 @@ Point the profile at a local HTTP server that dumps the body, raise `context_win
 that the gate does not refuse it, add the host to `ARTEX_LLM_PRIVATE_ENDPOINTS` in `.env`
 (**`.env` changes need `docker compose up -d artex`, not `restart`**), then restart and revert after.
 Transcripts under `data/transcripts/` record only messages — never the system prompt or tool schemas.
+
+### 🔴 `[isolation] !! Self-test failure: the file tools opened /app/keys/...`
+Logged on every boot, and it is accurate, not noise. With `ARTEX_SANDBOX=off` +
+`ARTEX_ALLOW_UNISOLATED=1` the agent runs as root in the app container, so its own file tools can
+read ARTEX's `/app/keys/jwt.key` (32 B) and `/app/keys/secret.key` (45 B) — the JWT signing key and
+app secret, both dated 2026-12-19. An agent that reads them can also reach the network through
+Bash/WebFetch. **Accepted deliberately for local dev** (2026-12-22): this is the configuration that
+makes scans run at all here, and the recording proxy is bound to `127.0.0.1` only.
+
+What that acceptance depends on — re-check before changing any of it:
+- `docker compose ps` must keep showing `127.0.0.1:8788->8788`. Binding 8788 to `0.0.0.0` puts an
+  unauthenticated recording proxy on the LAN; it was briefly set that way and reverted 2026-12-22.
+- 8787 (the UI) **is** on `0.0.0.0` on purpose, so the UI is reachable from a phone on the same
+  Wi-Fi. That is a deliberate owner choice, not a mistake.
+- Rotating the two keys invalidates existing sessions and tokens; nothing else depends on them.
+- Turning isolation back on also enables `network_access` (below), but expect the sandbox to need
+  real configuration before scans run again.
+Note `docker-compose.yml` defaults to `ARTEX_SANDBOX: ${ARTEX_SANDBOX:-required}` — i.e. isolation
+is ARTEX's own default and `.env` is what turns it off here. The
+`ARTEX_ALLOW_UNISOLATED: ${ARTEX_ALLOW_UNISOLATED:-}` passthrough is a local addition (`aeab57f7`)
+and is not upstream; keep it when merging upstream or `.env` stops reaching the container.
 
 ### `NETWORK_POLICY_UNAVAILABLE: network_access requires mandatory Docker task egress`
 Expected with `ARTEX_SANDBOX=off` / `ARTEX_ALLOW_UNISOLATED=1`: the `network_access` tool needs
