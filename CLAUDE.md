@@ -415,6 +415,77 @@ docker logs artex-artex-1 --since 5m 2>&1 | grep -iE "error|task|claimed"
 | `findings` | Discovered vulnerabilities |
 | `settings` | System configuration |
 | `asset_intercept_rules` | Blocklist rules |
+| `llm_usage` | **Per-call LLM telemetry — the only populated one** |
+| `exploration_nodes` | Intents; joined to a task via `exploration_id`, not `task_id` |
+
+### 🔴 LLM telemetry lives in `llm_usage`; `llm_records` is an empty decoy
+
+`llm_records` exists with an almost identical schema and has **0 rows** (verified 2026-12-22) — a
+query against it returns nothing and looks like "no activity", not like a wrong table. Column names
+differ from the obvious guesses, so spell them out:
+
+```sql
+-- llm_usage: id, ts, task_id, exploration_id, worker, model, profile_name,
+--            latency_ms, input_tokens, output_tokens, cache_read, cache_write, status
+-- NOT created_at / agent / duration_ms / cache_read_tokens.
+-- `worker` is the AGENT NAME ('worker','planner','goals','compactor'), not a slot id.
+-- `status` is 'ok' or 'error'; exploration_id is TEXT (cast before comparing to an int).
+SELECT worker, count(*), count(*) FILTER (WHERE status='ok') AS ok,
+       round(avg(latency_ms) FILTER (WHERE status='ok')/1000.0,1) AS avg_s,
+       round(avg(input_tokens) FILTER (WHERE status='ok')) AS avg_in,
+       round(100.0*count(*) FILTER (WHERE cache_read>0)/count(*),1) AS cache_pct
+FROM llm_usage WHERE model='<model>' AND worker<>'' GROUP BY worker ORDER BY avg_in DESC;
+```
+
+`exploration_nodes` has **no `task_id` and no `status`** — the columns are `exploration_id` and
+`state`. The troubleshooting snippets above that clear stale claims use `exploration_nodes`
+correctly; a `WHERE task_id=` against it just errors.
+
+### 🔴 Prefix caching is a MODEL property here — `qwen3.8` barely caches, GLM always does
+
+Measured 2026-12-22 over every call of each model. Same ARTEX, same prompt shapes, same agents:
+
+| agent | **glm-4.7-flash** (n=2,344) |  | **qwen3.8:27b** (n=232) |  |
+|---|---|---|---|---|
+|  | avg input | cache hit % | avg input | cache hit % |
+| worker | 29,672 | **90.2** | 32,292 | **1.4** |
+| planner | 27,548 | 92.4 | 21,725 | 40.3 |
+| goals | 3,281 | 85.7 | 2,958 | 72.7 |
+| compactor | 1,215 | 90.8 | 1,167 | 75.0 |
+
+GLM is **flat at ~90% regardless of prompt size**. qwen3.8 falls off a cliff as prompts grow.
+
+**Server-window capacity does NOT explain it** — this was tested and refuted. GLM served a ~32K
+window (max input 32,767) with worker prompts averaging 29,672, i.e. **91% of the window for a
+single caller**, and still cached 90.2% across 1,863 calls. qwen's planner, far less pressured at
+21,725 of 65,536 (33%), managed only 40.3%. Capacity predicts the opposite ordering, so it is out.
+
+The likely cause is architectural: `qwen3.8` is a hybrid model whose recurrent state can generally
+only *continue from where a previous prompt ended*, while GLM's attention KV cache can reuse any
+shared beginning. The depth of the rare hits matches — when qwen's worker does hit, it reuses only
+~2,560 tokens (a short shared head), against 23,391 for its planner and 19,565 for GLM's worker.
+Not formally proven; the clean experiment is running both models on one server.
+
+**Practical consequence: judge a candidate model on cache hit rate, not just tok/s.** At 30K inputs,
+re-prefilling the whole prompt every call dominates the cost, so a fast model that cannot reuse a
+prefix loses to a slower one that can. Always record `cache_read` next to latency when comparing
+two boxes or two models, or the real cause of a speed difference stays invisible.
+
+### Judging a run's health: bucket errors by time before believing a failure rate
+
+Error rows cluster. A flat `count(*) FILTER (WHERE status<>'ok')` over an hour that spans an
+endpoint outage reports a two-thirds failure rate that is really one dead-tunnel window:
+
+```sql
+SELECT to_char(date_trunc('hour',ts) + interval '10 min' * floor(extract(minute from ts)/10),'HH24:MI') AS t,
+       count(*) FILTER (WHERE status='ok') AS ok, count(*) FILTER (WHERE status<>'ok') AS err,
+       round(avg(latency_ms) FILTER (WHERE status='ok')/1000.0) AS ok_avg_s
+FROM llm_usage WHERE ts > now() - interval '90 minutes' GROUP BY 1 ORDER BY 1;
+```
+On 2026-12-22, 45 of 48 errors sat in one 10-minute bucket matching the tunnel death, and the
+window after recovery was 19 calls / 0 errors. **Every error row ever recorded has
+`input_tokens=0 AND output_tokens=0`** (365 of 365 across all models) — they are aborts and
+cancellations, never a bad model response, so an error row never indicts the model.
 
 ### Common Queries
 ```sql
