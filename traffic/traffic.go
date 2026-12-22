@@ -853,7 +853,6 @@ func (t *Traffic) Close() error {
 	if t.ftsq != nil {
 		t.ftsq.close()
 	}
-	t.releaseBashLoopGuard()
 	return errors.Join(proxyErr, t.db.Close())
 }
 
@@ -1192,9 +1191,6 @@ VALUES(?,?,?,?,?,?,?)`,
 	if err := tx.Commit(); err != nil {
 		fail("committing", err)
 		return nil, ""
-	}
-	if g := t.bashLoopGuardIfSet(); g != nil && !rewritten {
-		g.observeRecorded(id, taskID, rq, rs, durationMs)
 	}
 	return job, id
 }
