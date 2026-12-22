@@ -1,5 +1,9 @@
 # backend
 /data/
+# .env backups hold real credentials - never commit
+.env.bak*
+# scraped target data written into skill dirs by recon runs
+skills/*/recon/
 *.db
 *.db-wal
 *.db-shm

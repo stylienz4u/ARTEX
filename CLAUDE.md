@@ -144,6 +144,37 @@ UPDATE settings SET value = 'brave-free' WHERE key = 'web_search_backend';
 INSERT INTO settings (key, value) VALUES ('turbo_mode', 'true') ON CONFLICT DO NOTHING;
 ```
 
+### LLM Profile — `max_tokens` MUST be set (2026-12-22)
+
+The live config is the `llm_profiles` row, **not** `.env`: `server.go` prefers a saved profile, and `agent/provider.go` cannot set a context window from env (it assumes 200K).
+
+```sql
+-- id=1 is the default profile. max_tokens=0 is a TRAP on small-context models.
+UPDATE llm_profiles SET format='ollama', base_url='http://host.docker.internal:11434',
+  model='qwen3.8:27b', context_window_k=68, max_tokens=4096 WHERE id=1;
+```
+
+**`max_tokens=0` makes workers unusable below ~110K context.** `agent/noa_budget.go:31` computes
+`EstimateInputTokens + max(MaxTokens,0) + 512` and refuses the request *before transport* when it
+exceeds `context_window_k * 1000`. With `max_tokens=0` the worker sends **32768**, so a worker's
+measured floor was ~72,200 est tokens before touching any target data:
+
+| Component | Est. tokens | Measured from |
+|---|---|---|
+| `max_tokens` reservation | 32,768 | captured request |
+| Tool schemas (63 tools) | 29,870 | 89,612 bytes |
+| System prompt | 8,191 | 24,503 bytes |
+| Messages | 2,287 | 6,863 bytes |
+
+Workers' real replies are 294–1,085 tokens, so 4096 is ~4x headroom. Setting it cut the floor to
+~45,600 est and workers ran on a 65,536-token model for the first time.
+
+`context_window_k` is a *pre-transport gate*, not the model's window — raise it, don't lower it.
+Max safe value = `(server_ctx - reply_reserve) * 1.10`; the estimator is only ~10% high (measured:
+77,400 chars of JSON = 23,409 real tokens vs chars/3 = 25,800), so there is no slack to reclaim by
+over-sizing it. Lowering it makes things worse: the protected part (system + tools + newest tool
+results) is a fixed floor compaction may not evict — that is what "protected context cannot fit" means.
+
 ### Asset Blocklist (Already Disabled)
 ```sql
 -- Disable .edu and .gov blocklists
@@ -209,10 +240,29 @@ VALUES (TASK_ID, 'subdomain', '*.domain.com', 'manual', true);
 docker compose restart artex
 ```
 
+### "noa request budget exceeded ... protected context cannot fit"
+Set `llm_profiles.max_tokens` (see LLM Profile above) — it is added to the input estimate, and `0`
+sends 32768. Do **not** lower `context_window_k`; that makes it worse. Compare the reported
+`estimate` against the components table above to see which part is oversized.
+
 ### Workers not claiming intents
-1. Check task is "running" not "created" (start it in UI)
-2. Check LLM: `curl https://ollama.tokgetter.com/v1/models`
-3. Check GPU: SSH and run `nvidia-smi`
+1. **`tasks.paused` is a BOOLEAN COLUMN SEPARATE FROM `tasks.status`** — and it is the flag workers
+   honour. A task can read `status='running'` while `paused=t` and silently do nothing:
+   `UPDATE tasks SET paused=false, paused_at=NULL WHERE id=<id>;`
+2. **The manager reads task state only at startup — it does not poll Postgres.** Any direct DB edit
+   to a task needs `docker compose restart artex` to take effect. UI actions go through the API and
+   apply immediately; SQL edits do not.
+3. Stale claims survive a crash: clear with
+   `UPDATE exploration_nodes SET owner=NULL, last_heartbeat_at=NULL, unclaim_token=NULL WHERE ...`
+4. Check task is "running" not "created" (start it in UI)
+5. Check LLM: `curl https://ollama.tokgetter.com/v1/models`
+6. Check GPU: SSH and run `nvidia-smi`
+
+### Capturing the exact LLM request (how the floor above was measured)
+Point the profile at a local HTTP server that dumps the body, raise `context_window_k` high enough
+that the gate does not refuse it, add the host to `ARTEX_LLM_PRIVATE_ENDPOINTS` in `.env`
+(**`.env` changes need `docker compose up -d artex`, not `restart`**), then restart and revert after.
+Transcripts under `data/transcripts/` record only messages — never the system prompt or tool schemas.
 
 ### Cloudflare 524 timeout
 - Model request took too long
