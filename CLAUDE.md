@@ -441,35 +441,46 @@ FROM llm_usage WHERE model='<model>' AND worker<>'' GROUP BY worker ORDER BY avg
 `state`. The troubleshooting snippets above that clear stale claims use `exploration_nodes`
 correctly; a `WHERE task_id=` against it just errors.
 
-### 🔴 Prefix caching is a MODEL property here — `qwen3.8` barely caches, GLM always does
+### 🔴 Near-zero prefix caching was OLLAMA'S doing, not the model's (settled 2026-12-22)
 
-Measured 2026-12-22 over every call of each model. Same ARTEX, same prompt shapes, same agents:
+Measured over every call of each model under **Ollama**. Same ARTEX, same prompt shapes, same agents.
+`hit %` here = **share of calls with any cache hit at all**, which is not the same as share of
+tokens reused — see the two-metrics note below:
 
 | agent | **glm-4.7-flash** (n=2,344) |  | **qwen3.8:27b** (n=232) |  |
 |---|---|---|---|---|
-|  | avg input | cache hit % | avg input | cache hit % |
+|  | avg input | calls w/ a hit % | avg input | calls w/ a hit % |
 | worker | 29,672 | **90.2** | 32,292 | **1.4** |
 | planner | 27,548 | 92.4 | 21,725 | 40.3 |
 | goals | 3,281 | 85.7 | 2,958 | 72.7 |
 | compactor | 1,215 | 90.8 | 1,167 | 75.0 |
 
-GLM is **flat at ~90% regardless of prompt size**. qwen3.8 falls off a cliff as prompts grow.
+Under Ollama, GLM is flat at ~90% regardless of prompt size while qwen3.8 collapses as prompts grow.
+**Two explanations were proposed for that and BOTH were tested and refuted. Do not revive either.**
 
-**Server-window capacity does NOT explain it** — this was tested and refuted. GLM served a ~32K
-window (max input 32,767) with worker prompts averaging 29,672, i.e. **91% of the window for a
-single caller**, and still cached 90.2% across 1,863 calls. qwen's planner, far less pressured at
-21,725 of 65,536 (33%), managed only 40.3%. Capacity predicts the opposite ordering, so it is out.
+1. ~~Server-window capacity~~ — GLM served a ~32K window (max input 32,767) with worker prompts
+   averaging 29,672, i.e. **91% of the window for a single caller**, and still hit on 90.2% of
+   1,863 calls; qwen's far-less-pressured planner (21,725 of 65,536, 33%) managed only 40.3%.
+   Capacity predicts the opposite ordering.
+2. ~~qwen3.8's hybrid recurrent state can only continue from where the last prompt ended~~ — my own
+   guess, and wrong. **The same model on SGLang reused 28,224 of ~30,180 prompt tokens (93.5%) for
+   every caller at both 4 and 6 concurrency**, after missing only its first two calls.
 
-The likely cause is architectural: `qwen3.8` is a hybrid model whose recurrent state can generally
-only *continue from where a previous prompt ended*, while GLM's attention KV cache can reuse any
-shared beginning. The depth of the rare hits matches — when qwen's worker does hit, it reuses only
-~2,560 tokens (a short shared head), against 23,391 for its planner and 19,565 for GLM's worker.
-Not formally proven; the clean experiment is running both models on one server.
+So the cause is the **serving stack's prefix-cache implementation for this model**, not the model
+family and not the window. Practical consequence: a model that caches badly on one server may cache
+fine on another — **re-measure on the stack you will actually run, and never carry a cache figure
+across servers.** Under SGLang on the g6e, qwen3.8-FP8 ran 26.6 s at 4 callers vs GLM's 12.1 s, so
+GLM still won, but on raw speed rather than on caching.
 
-**Practical consequence: judge a candidate model on cache hit rate, not just tok/s.** At 30K inputs,
-re-prefilling the whole prompt every call dominates the cost, so a fast model that cannot reuse a
-prefix loses to a slower one that can. Always record `cache_read` next to latency when comparing
-two boxes or two models, or the real cause of a speed difference stays invisible.
+**Two different cache metrics, both valid, easy to confuse:**
+- *Share of calls with any hit* — what the `llm_usage` query above computes (GLM 90.2%). Good for
+  "is caching working at all".
+- *Share of prompt tokens reused* — GLM 65.9% on the same data. **Use this one for reasoning about
+  speed**, since prefill cost scales with tokens actually re-read, not with how many calls hit.
+
+**Judge a candidate model on token-reuse rate as well as tok/s.** At 30K inputs, re-prefilling the
+whole prompt every call dominates, so a fast model that cannot reuse a prefix loses to a slower one
+that can. Always record `cache_read` next to latency when comparing boxes or models.
 
 ### Judging a run's health: bucket errors by time before believing a failure rate
 
