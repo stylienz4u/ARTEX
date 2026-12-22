@@ -317,10 +317,46 @@ Container logs are **UTC**; this Mac is PKT (+05:00), so `12:31` in a log line i
 `docker compose up -d artex` **recreates** the container and throws away its log history — take
 the evidence you need before recreating, or you lose the record of what the scan did.
 
-### Cloudflare 524 timeout
-- Model request took too long
-- Check GPU utilization
-- Restart ARTEX: `docker compose restart artex`
+### Endpoint choice: use the SSH tunnel, not `ollama.tokgetter.com` (settled 2026-12-22)
+The hostname's origin limit is **125 s** (`proxy_read_timeout`, not editable on the Free plan) and
+**`stream: true` does not get round it**: measured with the slot held 32.3 s, a streamed 8-token call
+got its first byte after **30.9 s** (3.2 s on an idle box), so under contention time-to-first-byte
+tracks queue wait. ~30 of 112 successful calls would have crossed 125 s before first byte. The
+tunnel is also ~3x faster round-trip (0.46 s vs 1.56 s to `/api/version`).
+
+**The old "Cloudflare 524 timeout" advice here was wrong** — Cloudflare logged no 524 for this
+hostname in 23 h and no incident was ever recorded; that entry was written from a different cause.
+
+Tunnel symptom when down: `dial tcp 192.168.65.254:11434: connect: connection refused` (that is
+`host.docker.internal` seen from inside the container) and intents ending `blocked (facts=0 ...)`.
+A bare `ssh -N -f` dies silently and this host's SSH config waits 60 s × 1200 before giving up, so
+run it with keepalives in a restart loop (the box IP changes on every stop/start):
+```bash
+while true; do
+  ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes \
+      -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+      -i ~/.ssh/artex-key.pem -L 11434:localhost:11434 ubuntu@<IP>
+  sleep 5
+done
+```
+
+### 🔴 The circuit breaker is persisted — restarting does not clear it
+`llm_profile_health` stores it and `[llmpool] restored circuit-breaker state` reloads it at boot.
+Cooldown ladder 1 min → 5 min → **30 min** (last rung repeats), tripping after 3 consecutive
+transient failures (`llmpool/health.go:22,39`). A dead tunnel produced 16 trips on 2026-12-22 and
+the breaker then held a task across **two restarts** while the endpoint was already healthy.
+Verify connectivity first, then — note **`last_error` is NOT NULL**, NULL rolls the UPDATE back:
+```sql
+UPDATE llm_profile_health SET fails=0, trips=0, open_until=NULL, last_error='' WHERE profile_id=1;
+```
+Then restart, and confirm the worker count took from the boot line:
+`ARTEX backend listening version=dev addr=:8787 data=/app/data workers=2`.
+
+### Worker concurrency — the main latency lever
+`settings.workers` (default **3**, `server/manager.go:403`) sets work-agents per task, read at
+`engine.Run` so it **applies to tasks started afterwards**. `task_concurrency_enabled` /
+`task_concurrency_limit` cap simultaneous *tasks* (default off / 5) — with it off, two tasks stack
+2×(workers+planner) callers onto Ollama's single slot.
 
 ### View logs
 ```bash
