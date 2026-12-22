@@ -345,12 +345,23 @@ done
 Cooldown ladder 1 min → 5 min → **30 min** (last rung repeats), tripping after 3 consecutive
 transient failures (`llmpool/health.go:22,39`). A dead tunnel produced 16 trips on 2026-12-22 and
 the breaker then held a task across **two restarts** while the endpoint was already healthy.
-Verify connectivity first, then — note **`last_error` is NOT NULL**, NULL rolls the UPDATE back:
-```sql
-UPDATE llm_profile_health SET fails=0, trips=0, open_until=NULL, last_error='' WHERE profile_id=1;
+**Editing the row while the container runs does NOT work** (measured 2026-12-22): the row was
+cleared and the container restarted twice, and the task still did not move until **14:01:04**, one
+second after the original `cooling_until=14:01:03Z`. The registry persists its in-memory state back
+to the row, so a live edit gets overwritten on shutdown. **Stop the container first:**
+```bash
+docker compose stop artex
+docker exec artex-postgres-1 psql -U artex -d artex -c \
+  "UPDATE llm_profile_health SET fails=0, trips=0, open_until=NULL, last_error='' WHERE profile_id=1;"
+docker compose start artex
 ```
-Then restart, and confirm the worker count took from the boot line:
-`ARTEX backend listening version=dev addr=:8787 data=/app/data workers=2`.
+`last_error` is **NOT NULL** — passing NULL rolls the whole UPDATE back silently. Confirm the clear
+took by the *absence* of `[llmpool] restored circuit-breaker state` in the new boot, and check the
+worker count from `ARTEX backend listening version=dev addr=:8787 data=/app/data workers=2`.
+
+**Consequence worth remembering:** after fixing a dead endpoint, ARTEX can sit idle for up to 30
+minutes with *no log output at all* — `snapshotFor()` returns nil and the worker loop sleeps 1.5 s
+and continues silently forever. Do not mistake that silence for a broken model or config.
 
 ### 🔴 Web search is OFF for the agents that do the work (verified 2026-12-22)
 `settings.web_search_enabled = true` is **not sufficient**. `server/server.go:611-614`: the backend
