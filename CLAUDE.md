@@ -124,16 +124,29 @@ That's it! ARTEX will:
 ## Configuration
 
 ### Environment Variables (.env)
+
+**The prefix is `ARTEX_LLM_`** — an unprefixed `LLM_MODEL=` is read by nothing (verified
+2026-12-22: `grep -oE '^[A-Z_]*LLM[A-Z_]*' .env`). And **`.env` does not pick the model**: a
+saved `llm_profiles` row wins over env (see the next section), so changing these alone has no
+effect while a profile exists.
+
 ```bash
-# LLM Configuration (self-hosted)
-LLM_PROVIDER=openai
-LLM_MODEL=glm-4.7-flash:q4_K_M
-LLM_BASE_URL=https://ollama.tokgetter.com/v1
+# LLM Configuration (self-hosted) - overridden by llm_profiles row if one exists
+ARTEX_LLM_PROVIDER=openai
+ARTEX_LLM_MODEL=glm-4.7-flash:q4_K_M
+ARTEX_LLM_BASE_URL=https://ollama.tokgetter.com/v1
+ARTEX_LLM_API_KEY=ollama
+# Allowlist for non-public LLM hosts; a host missing here fails with
+# "endpoint URL host is not allowed" before any request is sent.
+ARTEX_LLM_PRIVATE_ENDPOINTS=host.docker.internal:11434,localhost:11434,ollama.tokgetter.com:443
 
 # Sandbox (disabled for local dev)
 ARTEX_SANDBOX=off
 ARTEX_ALLOW_UNISOLATED=1
 ```
+
+`.env` edits need `docker compose up -d artex` (recreate). `restart` does **not** reload them —
+and a recreate kills any scan in flight, so do it between tasks, not during one.
 
 ### Database Settings (Already Applied)
 ```sql
@@ -263,6 +276,25 @@ Point the profile at a local HTTP server that dumps the body, raise `context_win
 that the gate does not refuse it, add the host to `ARTEX_LLM_PRIVATE_ENDPOINTS` in `.env`
 (**`.env` changes need `docker compose up -d artex`, not `restart`**), then restart and revert after.
 Transcripts under `data/transcripts/` record only messages — never the system prompt or tool schemas.
+
+### `NETWORK_POLICY_UNAVAILABLE: network_access requires mandatory Docker task egress`
+Expected with `ARTEX_SANDBOX=off` / `ARTEX_ALLOW_UNISOLATED=1`: the `network_access` tool needs
+egress enforcement, which is off. **Not a scope or connectivity problem** — verified 2026-12-22
+that the target answered from inside the container both ways (`direct: 200`, `via proxy: 200`).
+Workers fall back to Bash/WebFetch on their own; it costs one wasted turn each, nothing more.
+Enabling it means `docker-compose.egress.yml` with `EGRESS_MODE=enforce`.
+
+### `tasks.status` is stale — don't trust it to tell you a task is dead
+The manager holds task state in memory, so a task actively being worked can read
+`status='created'` in Postgres for its whole life (verified 2026-12-22: task 17 read `created`
+while the planner was finishing rounds and three workers held claimed intents). Judge liveness
+from the log, not the column:
+```bash
+docker logs artex-artex-1 --tail 20 2>&1 | grep -E '\[planner\]|\[worker|\[task\]'
+```
+Container logs are **UTC**; this Mac is PKT (+05:00), so `12:31` in a log line is `17:31` local.
+`docker compose up -d artex` **recreates** the container and throws away its log history — take
+the evidence you need before recreating, or you lose the record of what the scan did.
 
 ### Cloudflare 524 timeout
 - Model request took too long
